@@ -20,10 +20,13 @@ Ask it in Rovo Chat: *"Triage the backlog"*, *"How urgent is PROJ-123?"*,
 | `draft-fix-plan` | Numbered fix plan: reproduce → dedupe → root-cause fix → verify → close, with owner hint and response-time target |
 | `suggest-assignee` | Ranked owner candidates from Teamwork Graph (commenters, teammates, workload) |
 | `apply-triage` | The only write action: set priority / assignee / labels — **only after you confirm the exact change** |
+| `show-recent-decisions` | The last applied triage decisions: issue, score + band, what changed, who applied it, when |
 
-`rovo:mcp` exposes the six read-only actions as MCP tools. `apply-triage` is
+`rovo:mcp` exposes the seven read-only actions as MCP tools. `apply-triage` is
 deliberately **not** an MCP tool: an external client can read and recommend, but
-only a human confirming in Rovo Chat can change an issue.
+only a human confirming in Rovo Chat can change an issue. Applied decisions are
+recorded in Forge storage (Key-Value Store, `storage:app` scope) and readable
+through `show-recent-decisions` — so the team can audit who changed what, when.
 
 ## The scoring model (deterministic, total 100)
 
@@ -52,15 +55,24 @@ with, not a black box. (A Groq free-tier call is noted as a future option in
 ## Architecture
 
 ```
-Rovo Chat ──► rovo:agent (prompt + 2 skills + 7 actions)
+Rovo Chat ──► rovo:agent (prompt + 2 skills + 8 actions)
                     │  actions resolve in src/index.js
                     ├─► src/jira.js      Jira REST (search JQL, issue, comments, priority, update)
                     ├─► src/scoring.js   normalizeIssue / scoreIssue / findDuplicates (pure, tested)
                     ├─► src/assignee.js  rankAssignees (pure, tested)
                     ├─► src/fixplan.js   buildFixPlan (pure, tested)
-                    └─► src/twg.js       Teamwork Graph client (asUser, curated queries, retries)
-MCP client ─► rovo:mcp ──► same 6 read-only actions
+                    ├─► src/twg.js       Teamwork Graph client (asUser, curated queries, retries)
+                    └─► src/history.js   triage decision history (Forge KVS: last 50 decisions
+                                          + last 10 per issue; written by apply-triage, read by
+                                          show-recent-decisions)
+MCP client ─► rovo:mcp ──► same 7 read-only actions
 ```
+
+The app also declares `app.rovo` metadata in `manifest.yml` (tag `triage`,
+description, keywords) — introduced in the Forge changelog of 27 Nov 2026 —
+so Rovo Chat and the main Rovo MCP server can discover the app's skills and
+tools. Enforcement starts 5 Jan 2027; skill names are already under the
+55-character limit.
 
 - **Jira REST** uses `POST /rest/api/3/search/jql` (the GET `/search` endpoint is
   deprecated), `GET /rest/api/3/issue/{key}`, comments, user search and priorities.
@@ -72,6 +84,46 @@ MCP client ─► rovo:mcp ──► same 6 read-only actions
   rows, so every object type used is declared in `manifest.yml`.
 - **Rovo limits respected:** ~20 s per action, ~1 MB practical response size
   (backlog capped at 25 issues, comments at 5, search pages at 20 candidates).
+- **Decision history** lives in Forge Key-Value Store (`@forge/kvs`, scope
+  `storage:app`): one record per applied decision, newest-first, capped at the
+  last 50 decisions overall and the last 10 per issue. A storage failure never
+  fails the Jira write it records — `apply-triage` reports it in `notes` and
+  the issue change still stands. Records hold only what the user could already
+  see in Jira (issue key, score, change, account ID); no secrets, no tokens.
+  History is per site installation and readable by anyone who can invoke
+  `show-recent-decisions` — the same visibility as Jira's own activity, and
+  the point of the audit trail is knowing *who* applied a decision, so the
+  actor's account ID is stored as-is (it is already exposed by
+  `suggest-assignee` and by `apply-triage`'s own input). Known limit: two
+  applies landing at the same instant can lose one history record
+  (read-modify-write, no compare-and-swap in KVS) — the Jira issue itself is
+  always correct and is the source of truth.
+
+## Extending Triage Agent
+
+- **Add or re-weight a scoring factor:** edit the factor table in
+  `src/scoring.js` (`scoreIssue` — each factor is one commented block that
+  returns `{ points, reason }`), keep the total at 100, and add a case to
+  `test/scoring.test.js` pinning the exact score of a fixture issue. Scores
+  are a contract: `triage-backlog` asserts byte-identical scores for known
+  fixtures, so a weight change must be deliberate, with the tests updated to
+  match — never silently.
+- **Add a custom score rule:** same file, same pattern — a new factor block in
+  `scoreIssue` plus a fixture test. Keep every rule explainable in one
+  sentence: the breakdown shown to the user is the rule's `reason` string.
+- **Add a new action:** (1) add the action + function entries in
+  `manifest.yml`; (2) export an `async function` handler from `src/index.js`
+  that returns plain JSON and never throws; (3) add one line to
+  `prompts/agent-prompt.md` saying when the agent should call it; (4) if the
+  action only reads, add its key to the `rovo:mcp` tools list so MCP clients
+  get it too — write actions stay out of MCP by design; (5) add a handler
+  test in `test/handlers.test.js` and a manifest assertion if the action
+  needs a new scope.
+- **Read the decision history from another tool:** the history lists are plain
+  KVS keys — `triage:decisions:recent` (last 50, newest first) and
+  `triage:decisions:issue:<KEY>` (last 10 for one issue). Reuse
+  `listRecentDecisions` / `listIssueDecisions` from `src/history.js` rather
+  than reading the keys directly.
 
 ## Install (for the person deploying)
 
@@ -84,7 +136,7 @@ forge register
 
 # 2. Install dependencies and validate locally (no login needed)
 npm install
-npm test            # 41 tests: scoring, manifest, fuzz, handler wiring
+npm test            # 65 tests: scoring, assignee, fixplan, manifest, fuzz, handlers, history
 
 # 3. Deploy and install on a free 90-day Forge demo site
 #    (a developer Free-plan site does NOT show Rovo Chat)
@@ -110,7 +162,9 @@ frontmatter, scope coverage, handler exports).
 5. **"Who should work on it?"** — candidates with reasons and open workload.
 6. **"Apply it"** — the agent shows the exact change (priority/assignee/labels)
    and waits for your yes before writing anything.
-7. From an MCP client (Claude Desktop / Cursor), connect
+7. **"What did we change recently?"** — the recorded decisions: issue, score
+   and band at the time, what changed, who applied it, when.
+8. From an MCP client (Claude Desktop / Cursor), connect
    `https://mcp.atlassian.com/forge/<appId>` and call `triage-backlog` — the
    same ranking, outside Jira. (MCP exposure is off by default; a site admin
    enables it.)
@@ -118,8 +172,9 @@ frontmatter, scope coverage, handler exports).
 ## Project layout
 
 ```
-manifest.yml                  rovo:agent + rovo:mcp + 2 skills + 7 actions + functions
+manifest.yml                  rovo:agent + rovo:mcp + 2 skills + 8 actions + functions
 src/index.js                  action handlers (the only file that touches Forge APIs)
+src/history.js                decision history (Forge KVS; pure record/list helpers, tested)
 src/jira.js                   Jira REST helpers
 src/twg.js                    Teamwork Graph client
 src/scoring.js                deterministic scoring + duplicate detection
@@ -128,7 +183,7 @@ src/fixplan.js                fix-plan builder
 prompts/agent-prompt.md       the Rovo agent prompt
 skills/triage-playbook/       SKILL.md + references/scoring.md
 skills/issue-analyst/         SKILL.md + references/duplicate-guide.md
-test/                         scoring / assignee / fixplan / manifest / fuzz / handlers
+test/                         scoring / assignee / fixplan / manifest / fuzz / handlers / history
 ```
 
 ## Known limits

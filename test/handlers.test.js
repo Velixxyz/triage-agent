@@ -20,8 +20,12 @@ const ISSUE_1 = {
     reporter: { displayName: "Bob", accountId: "rep1" },
     labels: ["production"],
     components: [{ name: "auth" }],
-    created: "2026-10-01T00:00:00.000Z",
-    updated: "2026-11-20T00:00:00.000Z",
+    // Dates far enough back that age (cap 15) and staleness (cap 10) are both
+    // capped: the pinned score below (90) is then calendar-stable. A recent
+    // date here would make the score drift as the fixture ages (it did:
+    // 79 on 23 Nov 2026, 82 by 29 Nov).
+    created: "2024-01-01T00:00:00.000Z",
+    updated: "2024-01-01T00:00:00.000Z",
     description: { type: "doc", version: 1, content: [{ type: "paragraph", content: [{ type: "text", text: "Open login, press submit, app crashes." }] }] },
     comment: { total: 3, comments: [{ author: { displayName: "Ada" }, body: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Can anyone reproduce this?" }] }] } }] },
   },
@@ -62,8 +66,29 @@ const route = (strings, ...vals) =>
   strings.reduce((acc, s, i) => acc + s + (vals[i] !== undefined ? encodeURIComponent(vals[i]) : ""), "");
 
 mock.module("@forge/api", { defaultExport: apiMock, namedExports: { route } });
+
+// In-memory fake KVS for the decision history (same get/set shape as
+// @forge/kvs). Tests reset it via kvsStore.clear(); kvsFail simulates a
+// storage outage to prove apply-triage still applies.
+const kvsStore = new Map();
+let kvsFail = false;
+const kvsMock = {
+  get: async (k) => {
+    if (kvsFail) throw new Error("kvs down");
+    return kvsStore.get(k);
+  },
+  set: async (k, v) => {
+    if (kvsFail) throw new Error("kvs down");
+    kvsStore.set(k, v);
+  },
+  delete: async (k) => {
+    kvsStore.delete(k);
+  },
+};
+mock.module("@forge/kvs", { defaultExport: kvsMock, namedExports: { kvs: kvsMock } });
 const handlers = await import("../src/index.js");
 const { normalizeIssue, scoreIssue } = await import("../src/scoring.js");
+const { RECENT_KEY } = await import("../src/history.js");
 
 function mockIssue(key, opts = {}) {
   const {
@@ -108,8 +133,8 @@ test("triage-backlog ranks mocked issues, highest score first", async () => {
   assert.equal(out.triagedCount, 2);
   assert.equal(out.ranked[0].key, "PROJ-1"); // old production bug outranks fresh low story
   assert.ok(out.ranked[0].score > out.ranked[1].score);
-  assert.equal(out.ranked[0].score, 79); // 24 priority + 14 age + 15 bug + 6 activity + 5 desc + 5 unassigned + 10 urgency
-  assert.equal(out.ranked[0].band, "High");
+  assert.equal(out.ranked[0].score, 90); // 24 priority + 15 age (capped) + 10 staleness (capped) + 15 bug + 6 activity + 5 desc + 5 unassigned + 10 urgency
+  assert.equal(out.ranked[0].band, "Critical");
   assert.ok(out.ranked[0].topReasons.length > 0);
   assert.ok(!out.notes.join(" ").includes("Ties in the Top")); // distinct scores: no tie note
 });
@@ -321,4 +346,103 @@ test("apply-triage with nothing to apply returns an error, no PUT", async () => 
   const out = await handlers.applyTriage({ issueKey: "PROJ-1" });
   assert.ok(out.error.includes("Nothing to apply"));
   assert.equal(puts, 0);
+});
+
+test("apply-triage records the decision in history with score, band and actor", async () => {
+  kvsStore.clear();
+  kvsFail = false;
+  jiraStub = (url, opts) => {
+    if (url.includes("/rest/api/3/priority")) {
+      return fakeResponse(200, [
+        { id: "1", name: "Highest" },
+        { id: "2", name: "High" },
+        { id: "3", name: "Medium" },
+        { id: "4", name: "Low" },
+        { id: "5", name: "Lowest" },
+      ]);
+    }
+    if (url.includes("/rest/api/3/issue/PROJ-1") && (opts.method || "GET") === "PUT") {
+      return fakeResponse(204, null);
+    }
+    if (url.includes("/rest/api/3/issue/PROJ-1")) {
+      return fakeResponse(200, ISSUE_1);
+    }
+    return fakeResponse(404, {});
+  };
+  const out = await handlers.applyTriage(
+    { issueKey: "PROJ-1", priority: "Highest", addLabels: "triaged", context: { accountId: "user-9" } },
+  );
+  assert.equal(out.decisionRecorded, true);
+  assert.equal(out.score, 90); // pre-apply state, same score triage-backlog reports
+  assert.equal(out.band, "Critical");
+  const recent = kvsStore.get(RECENT_KEY);
+  assert.equal(recent.length, 1);
+  assert.equal(recent[0].issueKey, "PROJ-1");
+  assert.equal(recent[0].score, 90);
+  assert.equal(recent[0].band, "Critical");
+  assert.equal(recent[0].actorAccountId, "user-9");
+  assert.equal(recent[0].applied.priority, "Highest");
+  assert.equal(recent[0].previous.priority, "High");
+  assert.deepEqual(recent[0].applied.labelsAdded, ["triaged"]);
+  assert.ok(recent[0].at);
+});
+
+test("apply-triage still applies when history storage fails", async () => {
+  kvsStore.clear();
+  kvsFail = true;
+  try {
+    jiraStub = (url, opts) => {
+      if (url.includes("/rest/api/3/priority")) {
+        return fakeResponse(200, [{ id: "1", name: "Highest" }]);
+      }
+      if (url.includes("/rest/api/3/issue/PROJ-1") && (opts.method || "GET") === "PUT") {
+        return fakeResponse(204, null);
+      }
+      if (url.includes("/rest/api/3/issue/PROJ-1")) {
+        return fakeResponse(200, ISSUE_1);
+      }
+      return fakeResponse(404, {});
+    };
+    const out = await handlers.applyTriage({ issueKey: "PROJ-1", priority: "Highest" });
+    assert.equal(out.applied.priority, "Highest"); // the Jira write still happened
+    assert.equal(out.decisionRecorded, false);
+    assert.ok(out.notes.some((n) => n.includes("Decision history could not be saved")));
+  } finally {
+    kvsFail = false;
+  }
+});
+
+test("show-recent-decisions returns newest-first decisions with limit", async () => {
+  kvsStore.clear();
+  kvsFail = false;
+  kvsStore.set(RECENT_KEY, [
+    { id: "2", issueKey: "PROJ-2", score: 40, band: "Medium", applied: { priority: "Medium" }, previous: {}, actorAccountId: "u2", at: "2026-11-29T10:01:00.000Z" },
+    { id: "1", issueKey: "PROJ-1", score: 79, band: "High", applied: { priority: "Highest" }, previous: {}, actorAccountId: "u1", at: "2026-11-29T10:00:00.000Z" },
+  ]);
+  const out = await handlers.showRecentDecisions({ limit: 1 });
+  assert.equal(out.count, 1);
+  assert.equal(out.total, 2);
+  assert.equal(out.decisions[0].issueKey, "PROJ-2"); // newest first
+  const all = await handlers.showRecentDecisions({});
+  assert.equal(all.count, 2);
+  assert.equal(all.decisions[1].issueKey, "PROJ-1");
+});
+
+test("show-recent-decisions on empty history returns an empty list + note", async () => {
+  kvsStore.clear();
+  kvsFail = false;
+  const out = await handlers.showRecentDecisions({});
+  assert.deepEqual(out.decisions, []);
+  assert.equal(out.total, 0);
+  assert.ok(out.notes.some((n) => n.includes("No triage decisions recorded yet")));
+});
+
+test("show-recent-decisions reports a storage failure as an error", async () => {
+  kvsFail = true;
+  try {
+    const out = await handlers.showRecentDecisions({});
+    assert.ok(out.error.includes("Could not read the decision history"));
+  } finally {
+    kvsFail = false;
+  }
 });

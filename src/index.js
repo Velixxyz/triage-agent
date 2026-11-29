@@ -11,6 +11,7 @@ import { twg, twgAll, Q, userAri, workItemAri } from "./twg.js";
 import { normalizeIssue, scoreIssue, findDuplicates, tokenize, compareTriageRows } from "./scoring.js";
 import { rankAssignees } from "./assignee.js";
 import { buildFixPlan } from "./fixplan.js";
+import { recordDecision, listRecentDecisions } from "./history.js";
 
 const log = (event, data) => console.log(JSON.stringify({ triage: event, ...data }));
 
@@ -395,9 +396,47 @@ export async function applyTriage(payload) {
     }
     const updated = await updateIssue(key, fields);
     if (!updated.ok) return { error: updated.error };
-    log("apply-triage", { ms: Date.now() - t0, key, applied: Object.keys(applied) });
-    return { key, applied, previous, note: "Applied. The issue now carries the triage decision." };
+    // Score the issue as it stood when the decision was made (pre-apply
+    // state) — that is the number the team argued about, and the one the
+    // history record keeps. A storage failure must never fail the Jira
+    // write it records: the apply already happened, so note it and move on.
+    const s = scoreIssue(norm);
+    let decisionRecorded = false;
+    const notes = [];
+    try {
+      await recordDecision(null, {
+        issueKey: key,
+        score: s.score,
+        band: s.band,
+        applied,
+        previous,
+        actorAccountId: askerOf(payload),
+      });
+      decisionRecorded = true;
+    } catch (e) {
+      notes.push(`Decision history could not be saved: ${String(e?.message || e)}`);
+    }
+    log("apply-triage", { ms: Date.now() - t0, key, applied: Object.keys(applied), decisionRecorded });
+    return { key, applied, previous, score: s.score, band: s.band, decisionRecorded, notes, note: "Applied. The issue now carries the triage decision." };
   } catch (e) {
     return { error: `Apply failed: ${String(e?.message || e)}` };
+  }
+}
+
+// --- Action 8: show recent triage decisions (read-only) ---------------------
+
+export async function showRecentDecisions(payload) {
+  const t0 = Date.now();
+  try {
+    const { decisions, total } = await listRecentDecisions(null, payload?.limit);
+    log("show-recent-decisions", { ms: Date.now() - t0, returned: decisions.length, total });
+    return {
+      decisions,
+      count: decisions.length,
+      total,
+      notes: total === 0 ? ["No triage decisions recorded yet — apply one with apply-triage first."] : [],
+    };
+  } catch (e) {
+    return { error: `Could not read the decision history: ${String(e?.message || e)}` };
   }
 }

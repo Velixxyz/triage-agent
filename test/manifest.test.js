@@ -103,11 +103,35 @@ test("skills: source dir + SKILL.md frontmatter + tool dependencies resolve", ()
   }
 });
 
+test("app.rovo metadata: tag <= 8 chars, description + keywords, skill names <= 55", () => {
+  // Forge changelog 27 Nov 2026: app.rovo is required for apps with
+  // rovo:skill / rovo:mcp; enforcement starts 5 Jan 2027.
+  const rovo = manifest.app?.rovo;
+  assert.ok(rovo, "app.rovo is required (rovo:skill + rovo:mcp are defined)");
+  assert.match(rovo.tag, /^[a-z0-9]{1,8}$/, "rovo tag must be 1-8 lowercase alphanumerics");
+  assert.ok(typeof rovo.description === "string" && rovo.description.length >= 20, "rovo description must be a real summary");
+  assert.ok(Array.isArray(rovo.keywords) && rovo.keywords.length > 0, "rovo keywords must be a non-empty list");
+  for (const k of rovo.keywords) assert.ok(typeof k === "string" && k.length > 0, `bad keyword: ${k}`);
+  for (const skill of Object.values(skills)) {
+    assert.ok(skill.key.length <= 55, `skill name over the 55-char limit: ${skill.key}`);
+  }
+});
+
+test("show-recent-decisions is a read-only MCP tool; apply-triage stays out of MCP", () => {
+  const mcpTools = (mcps[0]?.tools || []);
+  assert.ok(mcpTools.includes("show-recent-decisions"), "history read must be exposed via MCP");
+  assert.ok(!mcpTools.includes("apply-triage"), "the write action must never be an MCP tool");
+  assert.equal(actions["show-recent-decisions"].actionVerb, "GET");
+});
+
 test("scopes cover everything the actions call", () => {
   const scopes = new Set(manifest.permissions?.scopes || []);
   for (const s of ["read:jira-work", "read:jira-user", "write:jira-work"]) {
     assert.ok(scopes.has(s), `missing scope: ${s}`);
   }
+  // storage:app is required by the decision history (@forge/kvs in
+  // src/history.js); it is the only scope the history feature adds.
+  assert.ok(scopes.has("storage:app"), "missing scope: storage:app (decision history)");
   for (const s of [
     "read:graph:issue:jira",
     "read:graph:issue-status:jira",

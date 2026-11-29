@@ -124,3 +124,85 @@ Implements the first two "What's next" items from the Devpost draft.
   (tie counting) is cosmetic only; the note text is already accurate.
 - Suggested version: **v2.5.0** (minor bump — new capability, no breaking
   change to scores or response shape). Not deployed or pushed by this build.
+
+## v2.6.0 — app.rovo metadata + README architecture/extensibility + triage decision history (29 Nov 2026)
+
+Implements audit #9 (README diagram + extensibility), audit #7 (decision
+history), and the Forge changelog item of 27 Nov 2026 (`app.rovo`).
+
+- `manifest.yml`:
+  - New `app.rovo` block (tag `triage`, description, 5 keywords), format taken
+    verbatim from the official Forge changelog entry of 27 Nov 2026
+    (developer.atlassian.com/platform/forge/changelog, read 29 Nov). Tag is 6
+    chars (limit 8); skill names `triage-playbook` / `issue-analyst` are
+    already under the 55-char limit. Enforcement starts 5 Jan 2027.
+  - New scope `storage:app` — required by the decision history (see below).
+    It is the ONLY new scope this version adds; no Jira/Graph scope changed.
+  - New read-only action `show-recent-decisions` (function
+    `showRecentDecisions`, GET, optional integer `limit` 1–25, default 10),
+    added to the agent's actions and to the `rovo:mcp` tools. `apply-triage`
+    (UPDATE) stays out of MCP, unchanged.
+- `src/history.js` (new): decision history on Forge Key-Value Store.
+  `recordDecision` writes one record per applied decision (issueKey, score +
+  band at decision time, applied/previous values, actor accountId, ISO
+  timestamp) to `triage:decisions:recent` (last 50, newest first) and
+  `triage:decisions:issue:<KEY>` (last 10 per issue). `listRecentDecisions` /
+  `listIssueDecisions` read them back; malformed stored values read as empty.
+  - Storage API found by checking the installed packages, not by guessing:
+    `@forge/api` 8.4.0 exports NO `storage` (removed in 8.0.0 — "Remove
+    \"storage\" module from \"@forge/api\"", verified in its CHANGELOG and by
+    `node -e require('@forge/api')`). The current documented API is `kvs`
+    from `@forge/kvs` (installed 2.1.3; `kvs.get/set/delete/query` verified
+    in its type definitions). The intermediate `@forge/storage` 2.0.3 was
+    installed, inspected (no ready singleton — only `GlobalStorage` /
+    `getStorageInstanceWithQuery`), and uninstalled again.
+- `src/index.js`: `applyTriage` records the decision after a successful
+  `updateIssue`, scoring the issue in its PRE-apply state (the number the team
+  argued about). A storage failure never fails the Jira write: the apply
+  stands, `decisionRecorded: false`, and the reason goes into `notes`. New
+  handler `showRecentDecisions`. The write gate is untouched (apply-triage
+  still only runs after explicit user confirmation); `src/scoring.js` is
+  byte-identical — no score changed.
+- `prompts/agent-prompt.md`: one line per new capability (when to call
+  show-recent-decisions; applied decisions are recorded).
+- `README.md`: action table + architecture diagram updated (8 actions, 7 MCP
+  tools, `src/history.js` + KVS), new "Extending Triage Agent" section (add a
+  scoring factor / custom rule / new action / read the history keys), demo
+  script gains the history step, test count 41 → 65.
+- Tests: `npm test` 65/65 (was 50/50; +15 new: 8 history unit, 5 handler
+  incl. apply-records-decision, apply-survives-kvs-outage,
+  show-recent-decisions ordering/limit/empty/failure, 2 manifest incl.
+  `app.rovo` shape + `storage:app` scope). `node --check` clean for
+  `src/history.js` and `src/index.js`. No fuzz rerun: ranking/scoring code
+  was not touched.
+- Incidental fix found by the new tests: the pre-existing backlog test pinned
+  score 79 for the ISSUE_1 fixture, written 23 Nov when its age/staleness
+  points were lower; by 29 Nov the same fixture scored 82 (calendar drift —
+  age 14→15, staleness 0→2). Fixed by moving the fixture's dates to 2024
+  (age + staleness both capped, score stable at 90) and pinning 90 with the
+  full breakdown in the comment. No production code changed for this.
+- Independent review: Groq `openai/gpt-oss-120b` (free chain) — verdict
+  APPROVE WITH 3 FINDINGS, adjudicated as follows:
+  1. "Race / lost-update in recordDecision" — VALID in principle, fix NOT
+     applied: the proposed retry loop cannot work (KVS `set` has no
+     compare-and-swap, so a concurrent overwrite never throws to trigger a
+     retry). Documented as a known limit in `src/history.js` + README
+     instead: applies are human-gated so simultaneous applies are rare, the
+     Jira issue is never lost, Jira is the source of truth. A per-record-key
+     + query redesign would remove the race but its ordering semantics cannot
+     be verified without a live Forge deploy, so it is deferred, not guessed.
+  2. "Hash the actor accountId (privacy)" — CONSIDERED AND REJECTED: the
+     audit requirement is to record WHO applied a decision, and account IDs
+     are already exposed by `suggest-assignee` and by `apply-triage`'s own
+     input; hashing would destroy the audit value. Visibility is documented
+     (per-installation history, same trust boundary as Jira activity).
+  3. "`app.rovo` must be top-level, move it out of permissions" — WRONG,
+     rejected: the block IS under the top-level `app:` key, in the exact
+     shape of the changelog example (YAML key order is insignificant, and the
+     pre-existing `app:` block already sat at the end of the file). The
+     manifest test asserts `manifest.app?.rovo` directly.
+- Suggested version: **v2.6.0** (minor bump — new capability, no breaking
+  change to scores, response shapes only gain fields). Not deployed or pushed
+  by this build. NOTE FOR DEPLOY: the install will now ask the site admin to
+  approve the new `storage:app` scope on upgrade, and the Forge API token
+  expires 30 Nov 2026 — deploy needs a fresh token from lokie.

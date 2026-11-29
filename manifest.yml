@@ -24,6 +24,7 @@ modules:
         - draft-fix-plan
         - suggest-assignee
         - apply-triage
+        - show-recent-decisions
       skills:
         - triage-playbook
         - issue-analyst
@@ -40,6 +41,7 @@ modules:
         - find-duplicate
         - draft-fix-plan
         - suggest-assignee
+        - show-recent-decisions
 
   rovo:skill:
     - key: triage-playbook
@@ -193,6 +195,22 @@ modules:
           required: false
           description: Comma-separated labels to add, for example "triaged,ready".
 
+    - key: show-recent-decisions
+      name: Show recent triage decisions
+      function: showRecentDecisions
+      actionVerb: GET
+      description: |
+        Show the most recent triage decisions applied through this app: which
+        issue, what score and band it had, what changed (priority, assignee,
+        labels), who applied it and when. Use it for "what did we change
+        recently" or "show the recent triage decisions".
+      inputs:
+        limit:
+          title: Max decisions
+          type: integer
+          required: false
+          description: How many recent decisions to show (1-25, default 10).
+
   function:
     - key: triageBacklog
       handler: index.triageBacklog
@@ -208,6 +226,8 @@ modules:
       handler: index.suggestAssignee
     - key: applyTriage
       handler: index.applyTriage
+    - key: showRecentDecisions
+      handler: index.showRecentDecisions
 
 resources:
   - key: agent-prompt
@@ -218,6 +238,7 @@ permissions:
     - read:jira-work
     - read:jira-user
     - write:jira-work
+    - storage:app
     - read:graph:issue:jira
     - read:graph:issue-status:jira
     - read:graph:issue-comment:jira
@@ -230,3 +251,10 @@ app:
     memoryMB: 256
     architecture: arm64
   id: ari:cloud:ecosystem::app/74501fcc-1fda-4dea-8bea-0f7d251b2cb3
+  # Added 29 Nov 2026 (Forge changelog, 27 Nov 2026): metadata that lets Rovo
+  # Chat and the main Rovo MCP server discover this app's skills and tools.
+  # tag <= 8 chars; enforced by Forge from 5 Jan 2027 (skill names <= 55).
+  rovo:
+    tag: triage
+    description: Rank Jira backlogs with explainable priority scores, find duplicates, suggest owners from Teamwork Graph, and apply agreed triage decisions.
+    keywords: ["jira-triage", "backlog-prioritization", "duplicate-detection", "assignee-suggestion", "teamwork-graph"]
