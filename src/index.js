@@ -6,12 +6,14 @@
 // Keep responses small: Rovo actions handle ~1 MB in practice and give up
 // after about 20 seconds, so lists are capped and text is truncated.
 
-import { getIssue, searchIssues, searchAllIssues, getRecentComments, personName, priorityIdByName, updateIssue } from "./jira.js";
+import { getIssue, getIssueAsApp, searchIssues, searchIssuesAsApp, searchAllIssues, getRecentComments, personName, priorityIdByName, updateIssue, addCommentAsApp } from "./jira.js";
 import { twg, twgAll, Q, userAri, workItemAri } from "./twg.js";
 import { normalizeIssue, scoreIssue, findDuplicates, tokenize, compareTriageRows } from "./scoring.js";
 import { rankAssignees } from "./assignee.js";
 import { buildFixPlan } from "./fixplan.js";
 import { recordDecision, listRecentDecisions } from "./history.js";
+import { runAutoTriage, autoTriageMarkerKey } from "./autotriage.js";
+import { kvs } from "@forge/kvs";
 
 const log = (event, data) => console.log(JSON.stringify({ triage: event, ...data }));
 
@@ -122,14 +124,14 @@ async function suggestAssigneesFor(issue, cloudId, notes) {
 
 // --- Duplicate search --------------------------------------------------------
 
-async function duplicatesFor(issue, notes) {
+async function duplicatesFor(issue, notes, searchFn = searchIssues) {
   const norm = normalizeIssue(issue);
   const tokens = [...tokenize(`${norm.summary} ${norm.descriptionText}`)].slice(0, 6);
   if (tokens.length === 0) return [];
   const project = safeProjectKey((issue.key || "").split("-")[0]);
   const clauses = tokens.map((t) => `summary ~ "${t}"`).join(" OR ");
   const jql = project ? `project = ${project} AND (${clauses})` : `(${clauses})`;
-  const r = await searchIssues(jql, { fields: "summary,labels,components", maxResults: 20 });
+  const r = await searchFn(jql, { fields: "summary,labels,components", maxResults: 20 });
   if (!r.ok) {
     notes.push(`duplicate search failed: ${r.error}`);
     return [];
@@ -439,4 +441,48 @@ export async function showRecentDecisions(payload) {
   } catch (e) {
     return { error: `Could not read the decision history: ${String(e?.message || e)}` };
   }
+}
+
+// --- Product trigger: auto-triage on issue creation (v2.7.0) ----------------
+//
+// avi:jira:created:issue -> score the new issue, check duplicates, and
+// post ONE suggestion comment when score >= 40 or a duplicate candidate
+// reaches 0.55 (see src/autotriage.js for the threshold rationale).
+//
+// HARD GATE: this handler can only READ the issue (asApp) and ADD A
+// COMMENT. It has no path to updateIssue — priority/assignee/labels
+// still change only through apply-triage after a human confirms the
+// exact change in Rovo Chat. Triggers run as the app (no user session),
+// hence the AsApp Jira helpers; KVS markers (triage:autotriage:<KEY>)
+// make redelivered events idempotent. Never throws.
+
+export async function autoTriageOnCreate(event) {
+  const t0 = Date.now();
+  const result = await runAutoTriage(event, {
+    getIssue: (key) => getIssueAsApp(key),
+    findDuplicates: async (issue) => {
+      const notes = [];
+      const dups = await duplicatesFor(issue, notes, searchIssuesAsApp);
+      for (const n of notes) log("auto-triage-note", { key: issue?.key || null, note: n });
+      return dups;
+    },
+    getMarker: (key) => kvs.get(autoTriageMarkerKey(key)),
+    setMarker: (key, value) => kvs.set(autoTriageMarkerKey(key), value),
+    deleteMarker: (key) => kvs.delete(autoTriageMarkerKey(key)),
+    postComment: (key, adf) => addCommentAsApp(key, adf),
+  });
+  log("auto-triage", {
+    ms: Date.now() - t0,
+    key: result.key,
+    commented: result.commented,
+    skipped: result.skipped,
+    // A "pending" markerOutcome on redelivery means an earlier delivery
+    // claimed the issue but its comment outcome is unknown (post failed
+    // AND the claim removal failed) — surface it in the log so a stuck
+    // claim is visible instead of silent.
+    markerOutcome: result.markerOutcome ?? null,
+    score: result.score ?? null,
+    band: result.band ?? null,
+  });
+  return result;
 }

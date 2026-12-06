@@ -28,6 +28,18 @@ only a human confirming in Rovo Chat can change an issue. Applied decisions are
 recorded in Forge storage (Key-Value Store, `storage:app` scope) and readable
 through `show-recent-decisions` — so the team can audit who changed what, when.
 
+**Auto-triage on creation (v2.7.0):** a Forge product trigger
+(`avi:jira:created:issue`) scores every newly created issue with the same
+deterministic model and checks it for duplicates in its project. When the
+score reaches **40** (Medium or above) or a duplicate candidate reaches
+**0.55** similarity, the app posts **one suggestion comment** — score, band,
+top reasons, duplicate candidates — and states that the final decision stays
+with the team. The trigger **never changes a field**: priority, assignee and
+labels still change only through `apply-triage` after a human confirms the
+exact change. Trivial issues (score < 40, no likely duplicate) get no bot
+comment. A per-issue KVS marker (`triage:autotriage:<KEY>`) makes redelivered
+events idempotent, so an issue is never commented twice.
+
 ## The scoring model (deterministic, total 100)
 
 | Factor | Points | Rule |
@@ -62,9 +74,15 @@ Rovo Chat ──► rovo:agent (prompt + 2 skills + 8 actions)
                     ├─► src/assignee.js  rankAssignees (pure, tested)
                     ├─► src/fixplan.js   buildFixPlan (pure, tested)
                     ├─► src/twg.js       Teamwork Graph client (asUser, curated queries, retries)
-                    └─► src/history.js   triage decision history (Forge KVS: last 50 decisions
-                                          + last 10 per issue; written by apply-triage, read by
-                                          show-recent-decisions)
+                    ├─► src/history.js   triage decision history (Forge KVS: last 50 decisions
+                    │                      + last 10 per issue; written by apply-triage, read by
+                    │                      show-recent-decisions)
+                    └─► src/autotriage.js auto-triage on creation (pure decision/comment
+                                          builders + injected-deps runner, tested)
+Jira issue created ─► trigger avi:jira:created:issue ─► autoTriageOnCreate (asApp:
+                      read issue + duplicate search + ONE suggestion comment;
+                      KVS marker triage:autotriage:<KEY> for idempotency;
+                      NEVER writes a field)
 MCP client ─► rovo:mcp ──► same 7 read-only actions
 ```
 
@@ -136,7 +154,8 @@ forge register
 
 # 2. Install dependencies and validate locally (no login needed)
 npm install
-npm test            # 65 tests: scoring, assignee, fixplan, manifest, fuzz, handlers, history
+npm test            # 82 tests: scoring, assignee, fixplan, manifest, fuzz, handlers, history, autotriage
+npm run bench       # scoring latency benchmark (not part of npm test)
 
 # 3. Deploy and install on a free 90-day Forge demo site
 #    (a developer Free-plan site does NOT show Rovo Chat)
@@ -169,25 +188,49 @@ frontmatter, scope coverage, handler exports).
    same ranking, outside Jira. (MCP exposure is off by default; a site admin
    enables it.)
 
+## Performance
+
+Scoring is a pure function, so ranking is compute-cheap; the Jira fetch
+dominates wall-clock time. Measured with `npm run bench` on the build VM
+(linux/x64, AMD EPYC 9D25, Node v24.22.1; seeded synthetic issues, warmup
+discarded, network excluded): **normalize + score + rank 100 issues —
+median 0.43–0.51 ms, min 0.38 ms; 1000 issues — min 4.1–6.4 ms** (the
+1000-issue median/p95 on that shared VM, 12–56 ms / 54–136 ms across runs,
+tracks CPU throttling, not the algorithm; `scoreIssue` alone medians
+1.2–5.7 µs per issue). Even the throttled worst case is three orders of
+magnitude under the ~20 s Rovo action budget. Re-run `npm run bench` on
+your own hardware before quoting the numbers elsewhere.
+
 ## Project layout
 
 ```
-manifest.yml                  rovo:agent + rovo:mcp + 2 skills + 8 actions + functions
-src/index.js                  action handlers (the only file that touches Forge APIs)
+manifest.yml                  rovo:agent + rovo:mcp + 2 skills + 8 actions + 1 trigger + functions
+src/index.js                  action handlers + auto-triage trigger handler (Forge APIs)
 src/history.js                decision history (Forge KVS; pure record/list helpers, tested)
-src/jira.js                   Jira REST helpers
+src/autotriage.js             auto-triage decision/comment/runner (injected deps, tested)
+src/jira.js                   Jira REST helpers (asUser actions + asApp trigger reads/comment)
 src/twg.js                    Teamwork Graph client
 src/scoring.js                deterministic scoring + duplicate detection
 src/assignee.js               assignee ranking
 src/fixplan.js                fix-plan builder
+bench/scoring-bench.js        scoring latency benchmark (npm run bench)
 prompts/agent-prompt.md       the Rovo agent prompt
 skills/triage-playbook/       SKILL.md + references/scoring.md
 skills/issue-analyst/         SKILL.md + references/duplicate-guide.md
-test/                         scoring / assignee / fixplan / manifest / fuzz / handlers / history
+test/                         scoring / assignee / fixplan / manifest / fuzz / handlers / history / autotriage
 ```
 
 ## Known limits
 
+- Auto-triage idempotency rests on a KVS marker claimed before posting.
+  KVS has no compare-and-swap, so two deliveries running at the exact same
+  instant could in theory both post — the worst case is one duplicate
+  suggestion comment, never a field change. If the comment post fails, the
+  claim is removed so a redelivery can retry; if KVS itself is down, the
+  trigger still comments and logs that the dedupe guarantee is gone.
+- Auto-triage reads as the app, so it sees what the app can see; an issue
+  in a project the app cannot read gets no comment (the failure is logged,
+  and no marker is written, so a later redelivery can still succeed).
 - Teamwork Graph data is only as complete as the site's scopes and the user's
   permissions; missing rows are reported as notes, never silently invented.
 - Duplicate detection is token-overlap (Jaccard), not semantic — it catches

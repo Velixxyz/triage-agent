@@ -206,3 +206,163 @@ history), and the Forge changelog item of 27 Nov 2026 (`app.rovo`).
   by this build. NOTE FOR DEPLOY: the install will now ask the site admin to
   approve the new `storage:app` scope on upgrade, and the Forge API token
   expires 30 Nov 2026 — deploy needs a fresh token from lokie.
+
+## v2.7.0 — auto-triage on issue creation + scoring benchmark (6 Dec 2026)
+
+Implements audit item #10 (auto-triage trigger, the stretch item) and the
+audit §3 Implementation gap (no scoring latency benchmark). Built locally;
+NOT deployed or pushed (deploy waits for a fresh Forge API token from
+lokie — the previous one expired 30 Nov 2026).
+
+### A. Auto-triage trigger
+
+- `manifest.yml`: new `trigger` module `auto-triage-on-create` on
+  `avi:jira:created:issue` (shape verified against the official Forge
+  tutorial "Automate Jira using triggers") + function
+  `autoTriageOnCreate` -> `index.autoTriageOnCreate`. No new scopes:
+  the trigger needs `read:jira-work` (event + reads) and
+  `write:jira-work` (add comment), both already declared; the KVS marker
+  reuses `storage:app` from v2.6.0. The trigger is not a Rovo action
+  and is not exposed via MCP (manifest test asserts both).
+- `src/autotriage.js` (new): the whole decision path with injected side
+  effects, so it is unit-testable without Forge.
+  - `extractIssueKey` validates the event's issue key against
+    `/^[A-Z0-9]+-\d+$/`; garbage payloads exit clean.
+  - Scoring reuses `normalizeIssue`/`scoreIssue` unchanged (scoring
+    model untouched — all 65 pre-existing tests pass byte-identical),
+    duplicates reuse `findDuplicates` via the same same-project search
+    as `find-duplicate`.
+  - Threshold (documented in code + README): comment only when the
+    final score (duplicate penalty applied) is >= 40 (Medium+) OR a
+    duplicate candidate reaches similarity >= 0.55. Below that, no bot
+    comment — trivial issues stay quiet.
+  - The comment (ADF, REST v3 shape) carries score + band, the top 3
+    scoring reasons, up to 3 duplicate candidates with similarity, and
+    the explicit sentence that no field was changed and the final
+    decision stays with the team (apply via apply-triage after
+    confirmation).
+  - HARD GATE by construction: `runAutoTriage` receives no
+    field-update dependency at all; its only Jira write is
+    `postComment`. `updateIssue` remains asUser-only behind
+    apply-triage. Tests assert this three ways: source scan of
+    autotriage.js, zero PUT calls in handler integration tests, and
+    the manifest keeping the trigger out of actions/MCP.
+  - Idempotency: KVS marker `triage:autotriage:<KEY>` claimed as
+    "pending" BEFORE posting, updated to "commented" (with commentId)
+    or "below-threshold" afterwards; removed (best effort) when the
+    post fails so a redelivery can retry; no marker when the issue is
+    unreadable. A redelivered event that sees a marker exits before
+    any Jira read. Race stated honestly in code + README: KVS has no
+    compare-and-swap, so two simultaneous deliveries could both pass
+    the marker read — worst case one duplicate advisory comment, never
+    a field change. If KVS reads fail, the trigger still comments and
+    logs that the dedupe guarantee is gone (availability over strict
+    dedupe for an advisory comment; documented).
+  - Every failure path returns `{ commented: false, skipped, notes }`;
+    the handler never throws (200-case payload fuzz + hostile issue
+    bodies in tests).
+- `src/jira.js`: `getIssue`/`searchIssues` refactored onto shared
+  client-parameterized cores; new `getIssueAsApp`,
+  `searchIssuesAsApp`, `addCommentAsApp` for the trigger (product
+  triggers have no user session; `api.asApp()` verified in the
+  installed @forge/api 8.4.0 types). Existing asUser behaviour is
+  unchanged (handler tests pass unmodified).
+- `src/index.js`: `duplicatesFor` gains an injectable search function
+  (default `searchIssues`); new exported `autoTriageOnCreate` wires
+  the AsApp helpers + KVS markers into `runAutoTriage` and logs one
+  structured line per event.
+- `prompts/agent-prompt.md`: one line so the agent can explain an
+  auto-triage comment and offer to apply the agreed decision.
+
+### B. Scoring benchmark
+
+- `bench/scoring-bench.js` (new, `npm run bench`; deliberately outside
+  `npm test` so timing noise can never fail the suite): seeded
+  synthetic issues, warmup reps discarded, median/p95/min/max via
+  `performance.now()` for `scoreIssue` per issue and for full
+  normalize + score + rank at 100 and 1000 issues. Network excluded
+  (the Jira fetch dominates live wall-clock; the action's own ms log
+  covers that on a real site).
+- Measured 6 Dec 2026 on the build VM (linux/x64, AMD EPYC 9D25
+  126-Core, 4 logical cores visible, Node v24.22.1), 3 runs:
+  - 100 issues: rank-all median 0.43–0.51 ms, min 0.38 ms (stable
+    across runs); scoreIssue median 1.2–2.5 µs/issue.
+  - 1000 issues: rank-all min 4.1–6.4 ms; median 12–56 ms and p95
+    54–136 ms across runs — the spread tracks shared-VM CPU
+    throttling (min is the stable estimator of compute cost;
+    scoreIssue median 3.1–5.7 µs/issue). Even the throttled worst
+    case is ~3 orders of magnitude under the ~20 s Rovo budget.
+  - These numbers are quoted in README §Performance with the machine
+    named; they are not a universal claim.
+
+### Verification
+
+- `npm test` **82/82 pass** (was 65/65; +17 new: 14 autotriage unit/
+  fuzz/integration + 1 manifest trigger + 2 manifest updates counted
+  within existing tests). New coverage: threshold boundaries (39/40,
+  0.54/0.55), claim-before-post order, redelivery dedupe with zero
+  Jira reads, below-threshold marker, duplicate-triggered comment at
+  score 6 (16 − 10 penalty), comment-failure claim removal, KVS-outage
+  degradation, duplicate-check failure degradation, 200-case payload
+  fuzz + hostile issue bodies (null fields, 100k-char description,
+  future dates, emoji summaries), handler integration asserting
+  exactly one comment POST and zero PUTs, garbage events touching no
+  Jira endpoint.
+- `node --check` clean: src/autotriage.js, src/index.js, src/jira.js,
+  bench/scoring-bench.js. Manifest parses; trigger module shape
+  verified programmatically (1 trigger, 9 functions).
+- One fixture fix during the build: the integration fixture initially
+  carried `descriptionText` without an ADF `description`, so the real
+  `getIssueAsApp` flattening (correctly) overwrote it and the issue
+  scored 60 instead of 65. The fixture now carries a real ADF
+  description, matching a live Jira response. No production code
+  changed for this.
+- Independent review: the free chain was used as specified — Groq
+  `openai/gpt-oss-120b` failed first (VM egress proxy error reaching
+  api.groq.com), Inferbase `moonshot-kimi-k2-7-code` was retired
+  (HTTP 404 model_retired), so the review ran on Inferbase
+  `deepseek-v4-flash` (free, $0). Verdict: **APPROVE WITH FINDINGS**
+  (7 findings), adjudicated:
+  1. "Non-Error throws render as misleading 'null'" — ACCEPTED, fixed:
+     new `errText()` helper (`e?.message ?? e ?? "unknown error"`) now
+     formats every error note in autotriage.js.
+  2. "decideAutoTriage silently coerces a non-finite score to 0" —
+     ACCEPTED in part: the coercion stays (the function is deliberately
+     total), but `runAutoTriage` now adds an explicit note if the
+     scorer ever returns a non-finite score, so the invariant break
+     cannot hide. (scoreIssue is fuzz-proven finite; this is belt and
+     braces.)
+  3. "topReasons shallow-copy sort violates purity" — REJECTED: the
+     sort runs on a `.slice()` copy and no breakdown object is ever
+     mutated (only `.reason` is read), so the input array and its
+     objects are untouched; a deep copy would change nothing.
+  4. "ADF paragraph construction inconsistent" — REJECTED: the ADF is
+     valid (bulletList > listItem > paragraph; the strong-marked lead
+     paragraph is ordinary ADF). Cosmetic only, no rendering risk.
+  5. "extractIssueKey whitespace behaviour undocumented" — REJECTED
+     as a finding: the doc comment already states null for anything
+     that is not a Jira key, which includes whitespace-only strings.
+  6. "Stuck 'pending' marker could fail silently" — ACCEPTED: the
+     handler's structured log now includes `markerOutcome`, so a
+     redelivery suppressed by a stuck claim is visible in logs.
+  7. "log() used without import" — WRONG, rejected: `log` is defined
+     at the top of src/index.js; the review snippet started mid-file.
+  After fixes 1/2/6: `npm test` still 82/82.
+- Known limits (v2.7.0 additions): (a) the KVS claim race above —
+  worst case one duplicate suggestion comment; (b) auto-triage reads
+  as the app, so an issue in a project the app cannot read gets no
+  comment (logged; no marker, redelivery can succeed); (c) the
+  trigger's live behaviour (event delivery, comment rendering, marker
+  persistence) is NOT yet verified on a real site — it needs the
+  deploy that waits on lokie's fresh Forge token; local tests cover
+  the handler end-to-end against stubbed Forge APIs only; (d) the
+  benchmark's 1000-issue median/p95 on the shared build VM measure
+  CPU throttling as much as compute — the min values are the stable
+  cost estimate, and Forge's own runtime will differ.
+- Suggested version: **v2.7.0** (minor bump — new capability, no score
+  or response-shape change for existing actions). Not deployed or
+  pushed by this build. NOTE FOR DEPLOY: no new scopes are added, so
+  the upgrade needs no fresh admin scope approval; the trigger starts
+  commenting on newly created issues as soon as the new version is
+  installed/upgraded — expect suggestion comments on the demo site's
+  next created issues.

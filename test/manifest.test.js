@@ -16,6 +16,7 @@ const functions = Object.fromEntries((modules.function || []).map((f) => [f.key,
 const skills = Object.fromEntries((modules["rovo:skill"] || []).map((s) => [s.key, s]));
 const agents = modules["rovo:agent"] || [];
 const mcps = modules["rovo:mcp"] || [];
+const triggers = modules.trigger || [];
 
 test("manifest parses and has app id + runtime", () => {
   assert.match(manifest.app.id, /^ari:cloud:ecosystem::app\/[0-9a-f-]{36}$/);
@@ -26,6 +27,7 @@ test("all module keys match the required pattern", () => {
   const keys = [
     ...agents.map((a) => a.key),
     ...mcps.map((m) => m.key),
+    ...triggers.map((t) => t.key),
     ...Object.keys(actions),
     ...Object.keys(functions),
     ...Object.keys(skills),
@@ -144,7 +146,26 @@ test("scopes cover everything the actions call", () => {
   assert.ok(scopes.size <= 50, "Forge caps an app at 50 scopes");
 });
 
-test("every function module key is used by at least one action", () => {
-  const used = new Set(Object.values(actions).map((a) => a.function));
+test("every function module key is used by at least one action or trigger", () => {
+  const used = new Set([
+    ...Object.values(actions).map((a) => a.function),
+    ...triggers.map((t) => t.function),
+  ]);
   for (const key of Object.keys(functions)) assert.ok(used.has(key), `unused function: ${key}`);
+});
+
+test("auto-triage trigger: created-issue event wired to an exported handler", () => {
+  assert.equal(triggers.length, 1, "exactly one product trigger (auto-triage)");
+  const t = triggers[0];
+  assert.equal(t.key, "auto-triage-on-create");
+  assert.deepEqual(t.events, ["avi:jira:created:issue"]);
+  assert.ok(functions[t.function], `trigger references missing function ${t.function}`);
+  const handler = functions[t.function].handler;
+  assert.equal(handler, "index.autoTriageOnCreate");
+  assert.ok(/export async function autoTriageOnCreate\b/.test(indexSrc), "autoTriageOnCreate handler missing in src/index.js");
+  // The trigger is not a Rovo action and must never surface as one:
+  // it cannot be invoked from chat or MCP, only by the platform event.
+  assert.ok(!actions["auto-triage-on-create"], "trigger must not be an action");
+  assert.ok(!(mcps[0]?.tools || []).includes("auto-triage-on-create"), "trigger must not be an MCP tool");
+  assert.ok(!agents[0].actions.includes("auto-triage-on-create"), "trigger must not be an agent action");
 });

@@ -211,6 +211,16 @@ modules:
           required: false
           description: How many recent decisions to show (1-25, default 10).
 
+  # Auto-triage on issue creation (v2.7.0): scores the new issue and
+  # posts ONE suggestion comment when score >= 40 or a likely duplicate
+  # (>= 0.55) exists. Suggestion only — the trigger never changes a
+  # field; apply-triage after human confirmation stays the only write.
+  trigger:
+    - key: auto-triage-on-create
+      function: autoTriageOnCreate
+      events:
+        - avi:jira:created:issue
+
   function:
     - key: triageBacklog
       handler: index.triageBacklog
@@ -228,6 +238,8 @@ modules:
       handler: index.applyTriage
     - key: showRecentDecisions
       handler: index.showRecentDecisions
+    - key: autoTriageOnCreate
+      handler: index.autoTriageOnCreate
 
 resources:
   - key: agent-prompt
