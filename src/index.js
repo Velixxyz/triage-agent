@@ -456,7 +456,7 @@ export async function showRecentDecisions(payload) {
 // hence the AsApp Jira helpers; KVS markers (triage:autotriage:<KEY>)
 // make redelivered events idempotent. Never throws.
 
-export async function autoTriageOnCreate(event) {
+export async function autoTriageOnCreate(event, contextOrOptions = {}) {
   const t0 = Date.now();
   const result = await runAutoTriage(event, {
     getIssue: (key) => getIssueAsApp(key),
@@ -470,6 +470,13 @@ export async function autoTriageOnCreate(event) {
     setMarker: (key, value) => kvs.set(autoTriageMarkerKey(key), value),
     deleteMarker: (key) => kvs.delete(autoTriageMarkerKey(key)),
     postComment: (key, adf) => addCommentAsApp(key, adf),
+    // Optional clock injection for tests (v2.7.1). Forge invokes the
+    // trigger as (event, context) and this handler needs nothing from
+    // the context; a context object has no function-valued `now`, so
+    // production always falls back to the real clock. Tests pass
+    // { now } in the same slot. If a future change needs real context
+    // fields, read them from contextOrOptions alongside this.
+    now: typeof contextOrOptions?.now === "function" ? contextOrOptions.now : undefined,
   });
   log("auto-triage", {
     ms: Date.now() - t0,

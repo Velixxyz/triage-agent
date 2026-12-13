@@ -366,3 +366,57 @@ lokie — the previous one expired 30 Nov 2026).
   commenting on newly created issues as soon as the new version is
   installed/upgraded — expect suggestion comments on the demo site's
   next created issues.
+
+
+## v2.7.1 — deterministic auto-triage clock + stale-comment cleanup (13 Dec 2026)
+
+Weekly check found `npm test` at 78/82 (82/82 on 6 Dec): four
+auto-triage tests drifted because their fixtures are fixed at
+2026-12-06 while `runAutoTriage` scored age/staleness against the real
+wall clock — `deps.now` existed but only stamped KVS markers;
+`normalizeIssue(got.issue)` defaulted to `new Date()`. Hot 65->69,
+cold 16->20, duplicate 6->10, handler hot 65->69. Test time-drift,
+not a production scoring bug; the score model, weights, bands and
+thresholds are untouched.
+
+- Fix (smallest plumbing change): `runAutoTriage` now scores with
+  `normalizeIssue(got.issue, now())`, so the injected clock drives
+  BOTH age/staleness and marker timestamps. Production passes no
+  clock and gets the real date, exactly as before.
+  `autoTriageOnCreate(event, options)` forwards an optional
+  function-valued `options.now`; Forge invokes triggers as
+  `(event, context)` and a context object has no function-valued
+  `now`, so production always falls back to the real clock.
+- Regression tests (+3, suite 82 -> 85): hot/cold/duplicate fixtures
+  shifted to 2028-12-06 with the clock injected at that date score
+  identically (65/16/6, same comment decisions), at unit level and
+  through the real handler; the unshifted 2026 hot fixture evaluated
+  at the 2028 clock scores 90 (age +15 and staleness +10 caps),
+  proving the injected clock actually drives scoring rather than
+  being ignored. Existing handler tests now pin the clock explicitly
+  (the cold fixture would otherwise cross the comment threshold as
+  it ages). Verified the new tests catch the old bug: temporarily
+  reverting the one-line fix makes 5 auto-triage tests fail
+  (the original 4 plus the unit clock regression).
+- `manifest.yml`: header comments corrected — `app.id` is the real
+  registered id (not a placeholder), and the Devpost bonus entered
+  is Best Agents only (single-choice field); `rovo:mcp` is a product
+  feature. Comments only, zero module/scope changes. README bonus
+  line, install note and test count corrected the same way.
+- Independent review: Groq `openai/gpt-oss-120b` (free chain) —
+  APPROVE WITH FINDINGS, adjudicated: (1) handler's second parameter
+  now named `contextOrOptions` with the dual use documented (Forge
+  context vs test `{ now }`); (2) single clock snapshot `nowIso`
+  drives scoring and all marker stamps, so a midnight-crossing run
+  cannot split days; (3) added a handler test invoking with a
+  Forge-context-shaped object and non-function `now` values, proving
+  the real-clock fallback; (4) `arguments.length` concern checked —
+  no such usage in src/ or test/; (5) manifest-version finding
+  rejected: Forge manifests carry no version field to bump, and the
+  header comment already documents the change. The +3rd test above
+  is finding (3).
+- Verification: `npm test` **85/85 pass** (fuzz included),
+  `node --check` clean for `src/autotriage.js` and `src/index.js`,
+  manifest YAML parses. Not deployed or pushed by this build —
+  parent verifies and pushes; deploy still waits on a fresh Forge
+  token from lokie.

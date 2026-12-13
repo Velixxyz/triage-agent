@@ -3,7 +3,8 @@
 A Forge **Rovo agent** that triages Jira issues with a **deterministic, explainable
 priority score** — no LLM calls, no hidden model, every point of the score has a
 reason you can read. Built for **Atlassian Codegeist 2026** (Software Teams),
-targeting the **Best Agents (Rovo)** and **Best app with Atlassian MCP** bonuses.
+entered for the **Best Agents (Rovo)** bonus (the Devpost bonus field is
+single-choice). The `rovo:mcp` module is a product feature, not a second bonus.
 
 Ask it in Rovo Chat: *"Triage the backlog"*, *"How urgent is PROJ-123?"*,
 *"Who should work on this?"* — or call the same logic from any MCP client
@@ -28,7 +29,7 @@ only a human confirming in Rovo Chat can change an issue. Applied decisions are
 recorded in Forge storage (Key-Value Store, `storage:app` scope) and readable
 through `show-recent-decisions` — so the team can audit who changed what, when.
 
-**Auto-triage on creation (v2.7.0):** a Forge product trigger
+**Auto-triage on creation (v2.7.0, clock fix v2.7.1):** a Forge product trigger
 (`avi:jira:created:issue`) scores every newly created issue with the same
 deterministic model and checks it for duplicates in its project. When the
 score reaches **40** (Medium or above) or a duplicate candidate reaches
@@ -148,13 +149,12 @@ tools. Enforcement starts 5 Jan 2027; skill names are already under the
 Prerequisites: Node 20+ and the Forge CLI (`npm install -g @forge/cli`).
 
 ```bash
-# 1. Register the app and put the real id into manifest.yml
-#    (replace the 00000000-... placeholder under app.id)
-forge register
+# 1. manifest.yml already carries the real registered app.id.
+#    (Forking this? Run `forge register` and replace app.id with yours.)
 
 # 2. Install dependencies and validate locally (no login needed)
 npm install
-npm test            # 82 tests: scoring, assignee, fixplan, manifest, fuzz, handlers, history, autotriage
+npm test            # 85 tests: scoring, assignee, fixplan, manifest, fuzz, handlers, history, autotriage
 npm run bench       # scoring latency benchmark (not part of npm test)
 
 # 3. Deploy and install on a free 90-day Forge demo site

@@ -18,6 +18,16 @@ import {
 } from "../src/autotriage.js";
 
 const NOW = "2026-12-06T03:00:00.000Z";
+// v2.7.1 regression anchor: the same fixtures shifted two years out,
+// scored against a clock injected at that future date, must produce
+// byte-identical scores/decisions (the pre-fix code scored fixed-date
+// fixtures against the real wall clock and drifted: 65->69, 16->20,
+// 6->10 within a week).
+const FUTURE = "2028-12-06T03:00:00.000Z";
+const shifted = (issue, iso) => ({
+  ...issue,
+  fields: { ...issue.fields, created: iso, updated: iso },
+});
 
 // Fresh issue fixtures (created == updated == now, so age/staleness = 0).
 function rawIssue(overrides = {}) {
@@ -54,7 +64,7 @@ const COLD_ISSUE = rawIssue({
   descriptionText: "small",
 });
 
-function fakeDeps({ issue = HOT_ISSUE, duplicates = [], marker = null, postOk = true, markerReadFails = false } = {}) {
+function fakeDeps({ issue = HOT_ISSUE, duplicates = [], marker = null, postOk = true, markerReadFails = false, nowIso = NOW } = {}) {
   const calls = { postComment: [], setMarker: [], deleteMarker: [], getIssue: [] };
   const store = new Map();
   if (marker) store.set("PROJ-42", marker);
@@ -80,7 +90,7 @@ function fakeDeps({ issue = HOT_ISSUE, duplicates = [], marker = null, postOk = 
       calls.postComment.push({ key, adf });
       return postOk ? { ok: true, commentId: "9001" } : { ok: false, error: "Could not add a comment (403)." };
     },
-    now: () => NOW,
+    now: () => nowIso,
   };
   return { deps, calls, store };
 }
@@ -144,6 +154,34 @@ test("likely duplicate triggers a comment even when the score is low", async () 
   assert.equal(out.score, 6); // 16 - 10 duplicate penalty; dup rule still fires
   assert.equal(calls.postComment.length, 1);
   assert.match(JSON.stringify(calls.postComment[0].adf), /PROJ-7 \(92% similar\)/);
+});
+
+test("clock regression (v2.7.1): hot/cold/duplicate scores identical two years out", async () => {
+  // Same relative fixture ages, injected clock at FUTURE: if scoring
+  // ever reads the wall clock again instead of deps.now, these pinned
+  // scores drift exactly like the 13 Dec 2026 failure (69/20/10).
+  const hot = await runAutoTriage(EVENT, fakeDeps({ issue: shifted(HOT_ISSUE, FUTURE), nowIso: FUTURE }).deps);
+  assert.equal(hot.commented, true);
+  assert.equal(hot.score, 65);
+  assert.equal(hot.band, "High");
+
+  const cold = await runAutoTriage(EVENT, fakeDeps({ issue: shifted(COLD_ISSUE, FUTURE), nowIso: FUTURE }).deps);
+  assert.equal(cold.commented, false);
+  assert.equal(cold.skipped, "below-threshold");
+  assert.equal(cold.score, 16);
+
+  const duplicates = [{ key: "PROJ-7", summary: "Tidy the settings page spacing", similarity: 0.92, sharedTokens: ["tidy", "settings"], sameComponent: false, likelyDuplicate: true }];
+  const dup = await runAutoTriage(EVENT, fakeDeps({ issue: shifted(COLD_ISSUE, FUTURE), duplicates, nowIso: FUTURE }).deps);
+  assert.equal(dup.commented, true);
+  assert.equal(dup.score, 6);
+
+  // And the injected clock must actually DRIVE age/staleness: the
+  // unshifted 2026 fixture evaluated at FUTURE is genuinely two years
+  // old, so age (+15 cap) and staleness (+10 cap) max out: 65+25=90.
+  // Wall-clock scoring would return whatever "today" happens to give.
+  const aged = await runAutoTriage(EVENT, fakeDeps({ issue: HOT_ISSUE, nowIso: FUTURE }).deps);
+  assert.equal(aged.score, 90);
+  assert.equal(aged.band, "Critical");
 });
 
 test("idempotency: a redelivered event with an existing marker posts nothing", async () => {
@@ -309,7 +347,7 @@ test("handler: hot created issue gets exactly one comment and NO field update", 
   kvsStore.clear();
   seenCalls.length = 0;
   stubJiraFor(HOT_ISSUE);
-  const out = await handlers.autoTriageOnCreate(EVENT);
+  const out = await handlers.autoTriageOnCreate(EVENT, { now: () => NOW });
   assert.equal(out.commented, true);
   assert.equal(out.score, 65);
   const posts = seenCalls.filter((c) => c.method === "POST" && c.url.includes("/comment"));
@@ -323,7 +361,7 @@ test("handler: hot created issue gets exactly one comment and NO field update", 
 
   // Redelivery: marker exists -> no second comment, no extra Jira reads.
   seenCalls.length = 0;
-  const again = await handlers.autoTriageOnCreate(EVENT);
+  const again = await handlers.autoTriageOnCreate(EVENT, { now: () => NOW });
   assert.equal(again.commented, false);
   assert.equal(again.skipped, "already-handled");
   assert.equal(seenCalls.length, 0);
@@ -333,7 +371,7 @@ test("handler: cold created issue gets no comment and no PUT", async () => {
   kvsStore.clear();
   seenCalls.length = 0;
   stubJiraFor(COLD_ISSUE);
-  const out = await handlers.autoTriageOnCreate(EVENT);
+  const out = await handlers.autoTriageOnCreate(EVENT, { now: () => NOW });
   assert.equal(out.commented, false);
   assert.equal(out.skipped, "below-threshold");
   assert.equal(seenCalls.filter((c) => c.url.includes("/comment")).length, 0);
@@ -350,4 +388,44 @@ test("handler: garbage event exits clean without touching Jira", async () => {
     assert.equal(out.skipped, "no-valid-issue-key");
   }
   assert.equal(seenCalls.length, 0);
+});
+
+test("handler clock regression (v2.7.1): hot issue still scores 65 two years out", async () => {
+  kvsStore.clear();
+  seenCalls.length = 0;
+  stubJiraFor(shifted(HOT_ISSUE, FUTURE));
+  const out = await handlers.autoTriageOnCreate(EVENT, { now: () => FUTURE });
+  assert.equal(out.commented, true);
+  assert.equal(out.score, 65);
+  assert.equal(out.band, "High");
+  const posts = seenCalls.filter((c) => c.method === "POST" && c.url.includes("/comment"));
+  assert.equal(posts.length, 1);
+  assert.match(JSON.stringify(JSON.parse(posts[0].body).body), /score 65\/100 \(High\)/);
+  assert.equal(seenCalls.filter((c) => c.method === "PUT").length, 0);
+  // Marker timestamp also comes from the injected clock.
+  assert.equal(kvsStore.get("triage:autotriage:PROJ-42").at, FUTURE);
+
+  // The handler clock drives scoring too: the unshifted 2026 fixture
+  // evaluated at FUTURE maxes age+staleness caps (65+15+10=90).
+  kvsStore.clear();
+  stubJiraFor(HOT_ISSUE);
+  const aged = await handlers.autoTriageOnCreate(EVENT, { now: () => FUTURE });
+  assert.equal(aged.score, 90);
+  assert.equal(aged.band, "Critical");
+});
+
+test("handler: Forge context object (no now) and non-function now fall back safely", async () => {
+  // Production shape: Forge calls (event, context). The context has no
+  // function-valued `now`, so the real clock is used — the hot fixture
+  // only gains age/staleness points as it ages, so it stays commented
+  // on any date; assert the decision, not an exact wall-clock score.
+  for (const secondArg of [{ installationId: "x", environmentId: "y" }, { now: "2026-12-06" }, { now: null }, null, undefined]) {
+    kvsStore.clear();
+    seenCalls.length = 0;
+    stubJiraFor(HOT_ISSUE);
+    const out = await handlers.autoTriageOnCreate(EVENT, secondArg);
+    assert.equal(out.commented, true);
+    assert.ok(out.score >= 65 && out.score <= 90, `score ${out.score} in expected range`);
+    assert.equal(seenCalls.filter((c) => c.method === "PUT").length, 0);
+  }
 });

@@ -1,9 +1,9 @@
 # Triage Agent — Atlassian Codegeist 2026 (Software Teams)
-# Bonuses targeted: Best Agents (Rovo) + Best app with Atlassian MCP.
+# Devpost bonus entered: Best Agents (Rovo) — the bonus field is
+# single-choice, so exactly one bonus is entered. The rovo:mcp module
+# below is a product feature (read-only MCP tools), not a second bonus.
 #
-# IMPORTANT: app.id below is a PLACEHOLDER. The main agent fills in the real
-# id with `forge create` / `forge register` before deploying. Everything else
-# in this file is final.
+# app.id at the bottom is the real registered app id (not a placeholder).
 
 modules:
   rovo:agent:

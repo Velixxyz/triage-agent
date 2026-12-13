@@ -1,4 +1,4 @@
-// Auto-triage on issue creation (v2.7.0, audit item #10).
+// Auto-triage on issue creation (v2.7.0, audit item #10; v2.7.1 clock fix).
 //
 // A Forge product trigger (avi:jira:created:issue) scores every newly
 // created issue with the SAME deterministic model as the Rovo actions
@@ -176,7 +176,9 @@ export function buildAutoTriageComment({ key, score, band, breakdown, duplicates
  *   deps.setMarker(key, val)  -> Promise<void>          (KVS)
  *   deps.deleteMarker(key)    -> Promise<void>          (KVS, best effort)
  *   deps.postComment(key, adf)-> { ok, commentId, error }
- *   deps.now()                -> ISO string (optional)
+ *   deps.now()                -> ISO string (optional clock; drives BOTH the
+ *                                age/staleness scoring and marker timestamps,
+ *                                so tests can pin "today" — v2.7.1)
  * There is deliberately NO update-issue dependency: the hard gate
  * (never change a field) holds by construction, not by discipline.
  * Never throws; returns { commented, skipped, key, score, band, notes }.
@@ -208,7 +210,16 @@ export async function runAutoTriage(event, deps = {}) {
       return { commented: false, skipped: "issue-unreadable", key, notes };
     }
 
-    const norm = normalizeIssue(got.issue);
+    // v2.7.1: score against the injected clock, not the wall clock.
+    // Before this, deps.now only stamped markers while normalizeIssue
+    // defaulted to the real date, so fixed-date fixtures drifted as
+    // they aged (82/82 on 6 Dec 2026, 78/82 a week later). Production
+    // passes no clock and gets the real date, exactly as before. One
+    // snapshot (nowIso) drives scoring AND every marker stamp below,
+    // so a run crossing midnight cannot score on one day and stamp
+    // the marker on the next.
+    const nowIso = now();
+    const norm = normalizeIssue(got.issue, nowIso);
     let duplicates = [];
     try {
       duplicates = (await deps.findDuplicates(got.issue)) || [];
@@ -226,7 +237,7 @@ export async function runAutoTriage(event, deps = {}) {
 
     if (!decision.shouldComment) {
       try {
-        await deps.setMarker(key, { outcome: "below-threshold", score: s.score, band: s.band, at: now() });
+        await deps.setMarker(key, { outcome: "below-threshold", score: s.score, band: s.band, at: nowIso });
       } catch (e) {
         notes.push(`marker write failed: ${errText(e)}`);
       }
@@ -235,7 +246,7 @@ export async function runAutoTriage(event, deps = {}) {
 
     // Claim before posting (see race note in the file header).
     try {
-      await deps.setMarker(key, { outcome: "pending", score: s.score, band: s.band, at: now() });
+      await deps.setMarker(key, { outcome: "pending", score: s.score, band: s.band, at: nowIso });
     } catch (e) {
       notes.push(`marker claim failed, posting without dedupe guarantee: ${errText(e)}`);
     }
@@ -254,7 +265,7 @@ export async function runAutoTriage(event, deps = {}) {
     }
 
     try {
-      await deps.setMarker(key, { outcome: "commented", score: s.score, band: s.band, commentId: posted.commentId || null, at: now() });
+      await deps.setMarker(key, { outcome: "commented", score: s.score, band: s.band, commentId: posted.commentId || null, at: nowIso });
     } catch (e) {
       notes.push(`marker update failed after posting: ${errText(e)}`);
     }
