@@ -321,25 +321,37 @@ test("extractIssueKey accepts event shapes, rejects garbage", () => {
 });
 
 // --- search pagination ---------------------------------------------------------
-const page = (issues, isLast, total) => ({
-  status: 200, ok: true, json: async () => ({ issues, isLast, total }),
+const page = (issues, isLast, nextPageToken) => ({
+  status: 200, ok: true,
+  json: async () => ({ issues, isLast, ...(nextPageToken ? { nextPageToken } : {}) }),
 });
 const rawIssue = (key) => ({ key, fields: { summary: key } });
 
-test("searchAllIssues stops when total is reached even if isLast is false", async () => {
+test("searchAllIssues follows nextPageToken and stops on the last page", async () => {
+  const seenTokens = [];
   jiraStub = (url, opts) => {
     const body = JSON.parse(opts.body);
-    const start = body.startAt || 0;
-    return page(Array.from({ length: Math.min(100, 150 - start) }, (_, i) => rawIssue(`P-${start + i}`)), false, 150);
+    assert.ok(!("startAt" in body), "enhanced search rejects startAt (production 400 regression)");
+    seenTokens.push(body.nextPageToken || null);
+    const start = body.nextPageToken ? Number(body.nextPageToken) : 0;
+    const count = Math.min(100, 150 - start);
+    const end = start + count;
+    return page(
+      Array.from({ length: count }, (_, i) => rawIssue(`P-${start + i}`)),
+      end >= 150,
+      end >= 150 ? null : String(end),
+    );
   };
   const r = await searchAllIssues("project = P");
+  assert.deepEqual(seenTokens, [null, "100"]);
   assert.equal(r.issues.length, 150);
   assert.equal(r.truncated, false);
   assert.equal(r.pages, 2);
+  assert.equal(r.total, null); // enhanced search reports no total
 });
 
 test("searchAllIssues empty backlog is ok, not truncated", async () => {
-  jiraStub = () => page([], true, 0);
+  jiraStub = () => page([], true);
   const r = await searchAllIssues("project = P");
   assert.deepEqual(r.issues, []);
   assert.equal(r.truncated, false);
@@ -354,7 +366,7 @@ test("searchAllIssues first-page failure returns error, no issues", async () => 
 
 test("searchIssues sends fields as an array (live 400 bug regression)", async () => {
   let sent = null;
-  jiraStub = (url, opts) => { sent = JSON.parse(opts.body); return page([], true, 0); };
+  jiraStub = (url, opts) => { sent = JSON.parse(opts.body); return page([], true); };
   await searchIssues("project = P", { fields: "summary,labels", maxResults: 5 });
   assert.deepEqual(sent.fields, ["summary", "labels"]);
   assert.equal(sent.maxResults, 5);

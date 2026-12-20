@@ -456,3 +456,30 @@ thresholds are untouched.
   + panel/auto-triage retest happen on lokie's laptop, then the
   Devpost text (marked PENDING-DEPLOY) is applied. Until then the
   live page must not claim the panel.
+
+## v2.8.1 — production triage-backlog 400 fix (20 Dec 2026)
+
+Live evidence: production v3.0.0 installed on one-atlas-hwlh; the issue
+panel worked (MOBL-37, 71/100 High), but the production Rovo agent's
+"Triage the backlog" and the "MOBL" follow-up both failed with a 400
+from issue search. The ranking that succeeded came from the older dev
+install. Root cause: v2.5.0's full-backlog pagination sent the legacy
+`startAt` offset in the POST /rest/api/3/search/jql body. Enhanced
+search has no `startAt` (and no `total`): pagination is the
+`nextPageToken` continuation token, and the endpoint rejects the
+unknown offset parameter with 400 — for every query, with or without a
+project key. The unit-test stub accepted any body, so the suite stayed
+green; the panel degraded silently (score without rank) instead of
+failing visibly.
+
+Fix: `searchIssues` sends only { jql, fields, maxResults } on the first
+page and adds `nextPageToken` afterwards; `searchAllIssues` follows
+the token (same 10-page/1000-issue cap, truncation now derived from a
+remaining token); the all-projects JQL carries the bounded restriction
+`project is not EMPTY AND statusCategory != Done`; search errors now
+surface Jira's `errorMessages` instead of a bare "(400)".
+Regression tests mimic the real endpoint (startAt -> 400, unbounded
+JQL -> 400) for both the no-project-key and valid-project-key cases,
+plus token pagination; re-adding `startAt` makes 4 handler tests fail.
+`npm test` **147/147 pass**. No scope/module/bonus change. Deploy from
+lokie's laptop (production), then retest "Triage the backlog" + "MOBL".

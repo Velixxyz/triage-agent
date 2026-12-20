@@ -165,9 +165,12 @@ export async function triageBacklog(payload) {
     // in 991 days). searchAllIssues pages through the whole backlog
     // (100/page, capped at 1000 issues so a giant backlog cannot blow the
     // ~20s action budget); the cap/truncation is reported in `notes`.
+    // Enhanced search rejects unbounded JQL with 400, so the
+    // all-projects form still carries a restriction clause
+    // (`project is not EMPTY` matches every visible project).
     const jql = projectKey
       ? `project = ${projectKey} AND statusCategory != Done`
-      : `statusCategory != Done`;
+      : `project is not EMPTY AND statusCategory != Done`;
     const r = await searchAllIssues(jql);
     if (!r.ok) return { error: r.error };
 

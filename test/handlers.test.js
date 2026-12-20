@@ -153,20 +153,22 @@ test("triage-backlog pages through 250 issues and finds the top scorer on page 3
     description: "Billing system sends duplicate bills to customers every month.",
     comments: 8,
   });
-  const seenStartAt = [];
+  const seenTokens = [];
   jiraStub = (url, opts) => {
     if (url.includes("/rest/api/3/search/jql")) {
       const body = JSON.parse(opts.body || "{}");
-      seenStartAt.push(body.startAt || 0);
-      const start = body.startAt || 0;
+      assert.ok(!("startAt" in body), "enhanced search rejects startAt (production 400 regression)");
+      seenTokens.push(body.nextPageToken || null);
+      const start = body.nextPageToken ? Number(body.nextPageToken) : 0;
       const page = allIssues.slice(start, start + (body.maxResults || 100));
       const end = start + page.length;
-      return fakeResponse(200, { issues: page, isLast: end >= allIssues.length, total: allIssues.length });
+      const isLast = end >= allIssues.length;
+      return fakeResponse(200, { issues: page, isLast, ...(isLast ? {} : { nextPageToken: String(end) }) });
     }
     return fakeResponse(404, {});
   };
   const out = await handlers.triageBacklog({ limit: 10 });
-  assert.deepEqual(seenStartAt, [0, 100, 200]); // three pages of 100
+  assert.deepEqual(seenTokens, [null, "100", "200"]); // three pages of 100 via continuation token
   assert.equal(out.consideredCount, 250);
   assert.equal(out.ranked[0].key, "MOBL-999");
   assert.equal(out.ranked[0].score, 98); // 30 + 15 + 10 + 15 + 8 + 5 + 5 + 10
@@ -199,35 +201,36 @@ test("triage-backlog breaks ties by age, then key, and says so", async () => {
 });
 
 test("triage-backlog stops at the page cap and reports truncation", async () => {
-  const seenStartAt = [];
+  const seenTokens = [];
   jiraStub = (url, opts) => {
     if (url.includes("/rest/api/3/search/jql")) {
       const body = JSON.parse(opts.body || "{}");
-      seenStartAt.push(body.startAt || 0);
-      const start = body.startAt || 0;
+      assert.ok(!("startAt" in body), "enhanced search rejects startAt (production 400 regression)");
+      seenTokens.push(body.nextPageToken || null);
+      const start = body.nextPageToken ? Number(body.nextPageToken) : 0;
       return fakeResponse(200, {
         issues: Array.from({ length: 100 }, (_, i) => mockIssue(`BIG-${start + i}`)),
         isLast: false,
-        total: 1500,
+        nextPageToken: String(start + 100),
       });
     }
     return fakeResponse(404, {});
   };
   const out = await handlers.triageBacklog({ limit: 10 });
-  assert.equal(seenStartAt.length, 10); // SEARCH_ALL_MAX_PAGES
+  assert.equal(seenTokens.length, 10); // SEARCH_ALL_MAX_PAGES
   assert.equal(out.consideredCount, 1000);
-  assert.ok(out.notes.some((n) => n.includes("Only the first 1000") && n.includes("1500 total")));
+  assert.ok(out.notes.some((n) => n.includes("Only the first 1000")));
 });
 
 test("triage-backlog ranks what it fetched when a later page fails", async () => {
   jiraStub = (url, opts) => {
     if (url.includes("/rest/api/3/search/jql")) {
       const body = JSON.parse(opts.body || "{}");
-      if ((body.startAt || 0) === 0) {
+      if (!body.nextPageToken) {
         return fakeResponse(200, {
           issues: Array.from({ length: 100 }, (_, i) => mockIssue(`P-${i}`)),
           isLast: false,
-          total: 250,
+          nextPageToken: "100",
         });
       }
       return fakeResponse(500, { errorMessages: ["boom"] });
@@ -445,4 +448,66 @@ test("show-recent-decisions reports a storage failure as an error", async () => 
   } finally {
     kvsFail = false;
   }
+});
+
+// --- Production 400 regression (20 Dec 2026) --------------------------------
+// Live evidence: production v3.0.0 "Triage the backlog" AND the follow-up
+// "MOBL" both failed with a 400 from issue search, while the older dev
+// install ranked fine. Root cause: v2.5.0 added the legacy `startAt`
+// offset to the enhanced-search request body; POST /search/jql has no
+// such parameter (pagination is nextPageToken) and rejects it. The old
+// stub accepted any body, so the suite stayed green. This stub mimics
+// the real endpoint's validation: startAt -> 400, unbounded JQL -> 400.
+function enhancedSearchStub(issues, seenBodies) {
+  return (url, opts) => {
+    if (!url.includes("/rest/api/3/search/jql")) return fakeResponse(404, {});
+    const body = JSON.parse(opts.body || "{}");
+    seenBodies.push(body);
+    if ("startAt" in body) {
+      return fakeResponse(400, { errorMessages: ["startAt is not supported by enhanced search"], errors: {} });
+    }
+    if (!/project\s*(=|is not EMPTY)/i.test(body.jql || "")) {
+      return fakeResponse(400, {
+        errorMessages: ["Unbounded JQL queries are not allowed here. Please add a search restriction to your query."],
+        errors: {},
+      });
+    }
+    return fakeResponse(200, { issues, isLast: true });
+  };
+}
+
+test("triage-backlog without a project key ranks all open issues (no 400)", async () => {
+  const bodies = [];
+  jiraStub = enhancedSearchStub([ISSUE_1, ISSUE_2], bodies);
+  const out = await handlers.triageBacklog({ limit: 10 });
+  assert.equal(out.error, undefined);
+  assert.equal(out.project, null);
+  assert.equal(out.triagedCount, 2);
+  assert.equal(out.ranked[0].key, "PROJ-1");
+  assert.equal(bodies.length, 1);
+  assert.match(bodies[0].jql, /project is not EMPTY AND statusCategory != Done/);
+  assert.ok(!("startAt" in bodies[0]));
+  assert.ok(!("nextPageToken" in bodies[0]), "first page omits the token");
+});
+
+test("triage-backlog with a valid project key ranks that project (no 400)", async () => {
+  const bodies = [];
+  jiraStub = enhancedSearchStub([ISSUE_1, ISSUE_2], bodies);
+  const out = await handlers.triageBacklog({ projectKey: "MOBL", limit: 10 });
+  assert.equal(out.error, undefined);
+  assert.equal(out.project, "MOBL");
+  assert.equal(out.triagedCount, 2);
+  assert.equal(bodies.length, 1);
+  assert.match(bodies[0].jql, /^project = MOBL AND statusCategory != Done$/);
+  assert.ok(!("startAt" in bodies[0]));
+});
+
+test("triage-backlog surfaces Jira's 400 detail instead of a bare status", async () => {
+  jiraStub = () => fakeResponse(400, {
+    errorMessages: ["Unbounded JQL queries are not allowed here. Please add a search restriction to your query."],
+    errors: {},
+  });
+  const out = await handlers.triageBacklog({ projectKey: "MOBL" });
+  assert.match(out.error, /400/);
+  assert.match(out.error, /Unbounded JQL/);
 });

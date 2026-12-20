@@ -159,7 +159,7 @@ Prerequisites: Node 20+ and the Forge CLI (`npm install -g @forge/cli`).
 
 # 2. Install dependencies and validate locally (no login needed)
 npm install
-npm test            # 144 tests: scoring, assignee, fixplan, manifest, fuzz, handlers, history, autotriage, panel, edge
+npm test            # 147 tests: scoring, assignee, fixplan, manifest, fuzz, handlers, history, autotriage, panel, edge
 npm run bench       # scoring latency benchmark (not part of npm test)
 
 # 3. Deploy and install on a free 90-day Forge demo site
