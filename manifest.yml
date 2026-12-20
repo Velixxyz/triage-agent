@@ -285,5 +285,5 @@ app:
   # tag <= 8 chars; enforced by Forge from 5 Jan 2027 (skill names <= 55).
   rovo:
     tag: triage
-    description: Rank Jira backlogs with explainable priority scores, find duplicates, suggest owners from Teamwork Graph, and apply agreed triage decisions.
-    keywords: ["jira-triage", "backlog-prioritization", "duplicate-detection", "assignee-suggestion", "teamwork-graph"]
+    description: Rank Jira backlogs by explainable scores, find duplicates, suggest owners, apply agreed triage.
+    keywords: ["jira-triage", "backlog", "duplicates", "assignee", "teamwork"]

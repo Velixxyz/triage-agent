@@ -114,7 +114,10 @@ test("app.rovo metadata: tag <= 8 chars, description + keywords, skill names <= 
   assert.ok(rovo, "app.rovo is required (rovo:skill + rovo:mcp are defined)");
   assert.match(rovo.tag, /^[a-z0-9]{1,8}$/, "rovo tag must be 1-8 lowercase alphanumerics");
   assert.ok(typeof rovo.description === "string" && rovo.description.length >= 20, "rovo description must be a real summary");
+  assert.ok(rovo.description.length <= 100, `rovo description must be <= 100 chars (forge lint), got ${rovo.description.length}`);
   assert.ok(Array.isArray(rovo.keywords) && rovo.keywords.length > 0, "rovo keywords must be a non-empty list");
+  const keywordChars = rovo.keywords.reduce((n, k) => n + String(k).length, 0);
+  assert.ok(keywordChars <= 50, `rovo keywords combined must be <= 50 chars (forge lint), got ${keywordChars}`);
   for (const k of rovo.keywords) assert.ok(typeof k === "string" && k.length > 0, `bad keyword: ${k}`);
   for (const skill of Object.values(skills)) {
     assert.ok(skill.key.length <= 55, `skill name over the 55-char limit: ${skill.key}`);
