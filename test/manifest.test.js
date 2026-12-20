@@ -17,6 +17,7 @@ const skills = Object.fromEntries((modules["rovo:skill"] || []).map((s) => [s.ke
 const agents = modules["rovo:agent"] || [];
 const mcps = modules["rovo:mcp"] || [];
 const triggers = modules.trigger || [];
+const panels = modules["jira:issuePanel"] || [];
 
 test("manifest parses and has app id + runtime", () => {
   assert.match(manifest.app.id, /^ari:cloud:ecosystem::app\/[0-9a-f-]{36}$/);
@@ -28,6 +29,7 @@ test("all module keys match the required pattern", () => {
     ...agents.map((a) => a.key),
     ...mcps.map((m) => m.key),
     ...triggers.map((t) => t.key),
+    ...panels.map((t) => t.key),
     ...Object.keys(actions),
     ...Object.keys(functions),
     ...Object.keys(skills),
@@ -146,10 +148,11 @@ test("scopes cover everything the actions call", () => {
   assert.ok(scopes.size <= 50, "Forge caps an app at 50 scopes");
 });
 
-test("every function module key is used by at least one action or trigger", () => {
+test("every function module key is used by an action, trigger or panel resolver", () => {
   const used = new Set([
     ...Object.values(actions).map((a) => a.function),
     ...triggers.map((t) => t.function),
+    ...panels.map((t) => t.resolver?.function),
   ]);
   for (const key of Object.keys(functions)) assert.ok(used.has(key), `unused function: ${key}`);
 });
@@ -168,4 +171,41 @@ test("auto-triage trigger: created-issue event wired to an exported handler", ()
   assert.ok(!actions["auto-triage-on-create"], "trigger must not be an action");
   assert.ok(!(mcps[0]?.tools || []).includes("auto-triage-on-create"), "trigger must not be an MCP tool");
   assert.ok(!agents[0].actions.includes("auto-triage-on-create"), "trigger must not be an agent action");
+});
+
+test("issue panel: UI Kit module wired to resource + resolver handler", () => {
+  assert.equal(panels.length, 1, "exactly one jira:issuePanel");
+  const panel = panels[0];
+  assert.equal(panel.key, "triage-issue-panel");
+  assert.equal(panel.render, "native", "UI Kit panels render native");
+  assert.ok(panel.title && panel.title.length <= 30);
+  const res = (manifest.resources || []).find((r) => r.key === panel.resource);
+  assert.ok(res, `panel resource missing: ${panel.resource}`);
+  assert.equal(res.path, "src/frontend/index.jsx");
+  assert.ok(existsSync(`${root}/${res.path}`), "panel frontend file missing");
+  const fn = functions[panel.resolver?.function];
+  assert.ok(fn, "panel resolver function missing");
+  assert.equal(fn.handler, "index.panelHandler");
+  assert.ok(/export \{ handler as panelHandler \}/.test(indexSrc), "panelHandler re-export missing");
+  const frontend = readFileSync(`${root}/${res.path}`, "utf8");
+  assert.match(frontend, /from "@forge\/react"/);
+  assert.match(frontend, /invoke\("getPanelData"\)/);
+  assert.match(frontend, /invoke\("applyPanelTriage"/);
+  assert.match(frontend, /confirmed: true/, "panel apply must send the confirmation flag");
+  const resolverSrc = readFileSync(`${root}/src/resolvers/index.js`, "utf8");
+  assert.match(resolverSrc, /define\("getPanelData"/);
+  assert.match(resolverSrc, /define\("applyPanelTriage"/);
+  assert.match(resolverSrc, /validatePanelApply/, "resolver must enforce confirmation server-side");
+  // The panel is a UI surface, never an agent action or MCP tool.
+  assert.ok(!actions["triage-issue-panel"]);
+  assert.ok(!(mcps[0]?.tools || []).includes("triage-issue-panel"));
+});
+
+test("panel dependencies are pinned in package.json", () => {
+  const pkg = JSON.parse(readFileSync(`${root}/package.json`, "utf8"));
+  for (const dep of ["react", "@forge/react", "@forge/bridge", "@forge/resolver"]) {
+    assert.ok(pkg.dependencies?.[dep], `missing dependency: ${dep}`);
+    assert.match(pkg.dependencies[dep], /^\d+\.\d+\.\d+$/, `${dep} must be pinned exact, got ${pkg.dependencies[dep]}`);
+  }
+  assert.match(pkg.dependencies.react, /^18\./, "UI Kit expects react 18");
 });

@@ -15,6 +15,10 @@ import { recordDecision, listRecentDecisions } from "./history.js";
 import { runAutoTriage, autoTriageMarkerKey } from "./autotriage.js";
 import { kvs } from "@forge/kvs";
 
+// Issue-panel resolver definitions (UI Kit), re-exported so the manifest
+// handler stays index.panelHandler like every other function.
+export { handler as panelHandler } from "./resolvers/index.js";
+
 const log = (event, data) => console.log(JSON.stringify({ triage: event, ...data }));
 
 const askerOf = (payload) => payload?.context?.accountId || null;

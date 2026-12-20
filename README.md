@@ -85,6 +85,11 @@ Jira issue created ─► trigger avi:jira:created:issue ─► autoTriageOnCrea
                       KVS marker triage:autotriage:<KEY> for idempotency;
                       NEVER writes a field)
 MCP client ─► rovo:mcp ──► same 7 read-only actions
+Jira issue ─► jira:issuePanel (UI Kit, v2.8.0) ─► src/resolvers/index.js
+                      score + breakdown + backlog rank + duplicates;
+                      two-step confirmed apply (band priority + "triaged"
+                      label), confirmation re-checked server-side in
+                      src/panel.js; recorded in the same decision history
 ```
 
 The app also declares `app.rovo` metadata in `manifest.yml` (tag `triage`,
@@ -154,7 +159,7 @@ Prerequisites: Node 20+ and the Forge CLI (`npm install -g @forge/cli`).
 
 # 2. Install dependencies and validate locally (no login needed)
 npm install
-npm test            # 85 tests: scoring, assignee, fixplan, manifest, fuzz, handlers, history, autotriage
+npm test            # 144 tests: scoring, assignee, fixplan, manifest, fuzz, handlers, history, autotriage, panel, edge
 npm run bench       # scoring latency benchmark (not part of npm test)
 
 # 3. Deploy and install on a free 90-day Forge demo site
@@ -181,9 +186,13 @@ frontmatter, scope coverage, handler exports).
 5. **"Who should work on it?"** — candidates with reasons and open workload.
 6. **"Apply it"** — the agent shows the exact change (priority/assignee/labels)
    and waits for your yes before writing anything.
-7. **"What did we change recently?"** — the recorded decisions: issue, score
+7. Open any issue and click **Triage Agent** in the issue panel — score,
+   band, full breakdown, rank in the project backlog, duplicate candidates,
+   and an **Apply suggestion** button that asks for confirmation before it
+   sets the band-mapped priority and the `triaged` label.
+8. **"What did we change recently?"** — the recorded decisions: issue, score
    and band at the time, what changed, who applied it, when.
-8. From an MCP client (Claude Desktop / Cursor), connect
+9. From an MCP client (Claude Desktop / Cursor), connect
    `https://mcp.atlassian.com/forge/<appId>` and call `triage-backlog` — the
    same ranking, outside Jira. (MCP exposure is off by default; a site admin
    enables it.)

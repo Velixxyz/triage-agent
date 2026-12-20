@@ -215,6 +215,19 @@ modules:
   # posts ONE suggestion comment when score >= 40 or a likely duplicate
   # (>= 0.55) exists. Suggestion only — the trigger never changes a
   # field; apply-triage after human confirmation stays the only write.
+  # Issue panel (v2.8.0): native UI Kit surface for the same deterministic
+  # score the agent reports — breakdown, backlog rank, duplicates, and a
+  # two-step confirmed apply (band-mapped priority + "triaged" label).
+  # The resolver re-checks confirmation server-side (src/panel.js).
+  jira:issuePanel:
+    - key: triage-issue-panel
+      resource: issue-panel-ui
+      resolver:
+        function: panelResolver
+      render: native
+      title: Triage Agent
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+
   trigger:
     - key: auto-triage-on-create
       function: autoTriageOnCreate
@@ -240,10 +253,14 @@ modules:
       handler: index.showRecentDecisions
     - key: autoTriageOnCreate
       handler: index.autoTriageOnCreate
+    - key: panelResolver
+      handler: index.panelHandler
 
 resources:
   - key: agent-prompt
     path: prompts
+  - key: issue-panel-ui
+    path: src/frontend/index.jsx
 
 permissions:
   scopes:

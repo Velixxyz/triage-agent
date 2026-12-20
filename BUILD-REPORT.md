@@ -420,3 +420,39 @@ thresholds are untouched.
   manifest YAML parses. Not deployed or pushed by this build —
   parent verifies and pushes; deploy still waits on a fresh Forge
   token from lokie.
+
+## v2.8.0 — issue panel + test hardening (20 Dec 2026, PENDING DEPLOY)
+
+- Native UI Kit issue panel (`jira:issuePanel`, render: native):
+  score + band lozenge + full breakdown + rank in the project backlog
+  + duplicate candidates, with a two-step confirmed Apply
+  (band-mapped priority + `triaged` label). Frontend
+  `src/frontend/index.jsx` (@forge/react), resolver
+  `src/resolvers/index.js` (@forge/resolver, re-exported as
+  `index.panelHandler`), pure model + server-side confirmation gate
+  in `src/panel.js` (`validatePanelApply` rejects any apply without
+  `confirmed: true`, even from a direct resolver call). Applied
+  decisions record into the same decision history as apply-triage.
+  No new scopes: panel reads/writes reuse read/write:jira-work +
+  storage:app. Panel is not an agent action and not an MCP tool.
+- Dependencies pinned exact: react 18.3.1, @forge/react 12.6.2,
+  @forge/bridge 7.5.1, @forge/resolver 2.0.2. Resolver import uses a
+  CJS/ESM interop shim so unit tests can import src/index.js in plain
+  Node (Forge bundler resolves the class directly).
+- Tests 85 -> 144: test/panel.test.js (model, rank, apply gate) +
+  test/edge.test.js (band boundaries, scoring caps/thresholds,
+  classification, dedupe boosts, assignee caps/ties, history
+  caps/corruption/clamps, auto-triage 39/40 + 0.54/0.55 boundaries,
+  search pagination) + manifest panel wiring assertions.
+  `npm test` **144/144 pass**. JSX parses; all UI Kit components used
+  verified present in @forge/react 12.6.2 exports; Lozenge/Button
+  props verified against installed type definitions.
+- Manifest validated with the Forge CLI 16.0.0 bundled
+  @forge/manifest full validator: the ONLY error is the pre-existing
+  `app.rovo` additional-property (that validator predates app.rovo;
+  deploy needs the latest Forge CLI, which lokie installs on the
+  laptop). Zero panel/module/scope errors.
+- NOT deployed here (no token): production deploy + demo-site upgrade
+  + panel/auto-triage retest happen on lokie's laptop, then the
+  Devpost text (marked PENDING-DEPLOY) is applied. Until then the
+  live page must not claim the panel.

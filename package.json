@@ -1,14 +1,18 @@
 {
   "dependencies": {
     "@forge/api": "8.4.0",
-    "@forge/kvs": "^2.1.3"
+    "@forge/bridge": "7.5.1",
+    "@forge/kvs": "^2.1.3",
+    "@forge/react": "12.6.2",
+    "@forge/resolver": "2.0.2",
+    "react": "18.3.1"
   },
   "description": "Forge Rovo agent that triages Jira issues with deterministic, explainable priority scoring, duplicate detection and Teamwork Graph based assignee suggestions. Built for Atlassian Codegeist 2026 (Software Teams).",
   "license": "MIT",
   "name": "triage-agent",
   "private": true,
   "scripts": {
-    "test": "node --experimental-test-module-mocks --test test/scoring.test.js test/assignee.test.js test/fixplan.test.js test/manifest.test.js test/fuzz.test.js test/handlers.test.js test/history.test.js test/autotriage.test.js",
+    "test": "node --experimental-test-module-mocks --test test/scoring.test.js test/assignee.test.js test/fixplan.test.js test/manifest.test.js test/fuzz.test.js test/handlers.test.js test/history.test.js test/autotriage.test.js test/panel.test.js test/edge.test.js",
     "bench": "node bench/scoring-bench.js"
   },
   "version": "0.1.0",
